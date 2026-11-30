@@ -11,13 +11,15 @@
       <div class="ds-hero__copy">
         <p class="ds-eyebrow">Software engineering for PyTorch</p>
         <h1 class="ds-hero__title" id="ds-hero-title">Dawnshard</h1>
-        <p class="ds-hero__lead">A top-down–designed ML infrastructure library.</p>
+        <p class="ds-hero__lead">ML training, built like systems software.</p>
         <p class="ds-hero__description">
-          Bring software engineering discipline to machine learning: separation
-          of concerns, explicit state, and a package layout enforced by tests.
-          Models, data pipelines, and training policy meet at a small, shared
-          PyTorch loop. Typed configuration assembles each experiment;
-          checkpoints, probes, and run history make its behavior inspectable.
+          Dawnshard brings the operating-systems rule of separating policy from
+          mechanism to PyTorch training. <code>TrainState</code> holds what a run
+          changes, <code>EpochSpec</code> and <code>FitConfig</code> decide how it
+          runs, and <code>fit</code> does the work. A run builds all three from its
+          YAML config and hands them to <code>fit</code>. Inference keeps the split:
+          the decode loop owns the KV cache, and the attention layers keep nothing
+          on <code>self</code>.
         </p>
         <div class="ds-hero__actions">
           <a class="ds-btn ds-btn--primary" href="#training-architecture">

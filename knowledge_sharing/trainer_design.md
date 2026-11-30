@@ -103,7 +103,6 @@ passes it the model, the batch, the detached prediction, the epoch, and the batc
 index. Settings such as a logging interval are bound with `functools.partial`. The
 model class does not change, and neither does any part of the loop.
 
-
 ## The loop runs without its infrastructure
 
 `run_epoch` only iterates its loader, so

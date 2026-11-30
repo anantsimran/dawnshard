@@ -126,7 +126,7 @@ Existing rules take precedence. Where humanizer conflicts with a rule in this fi
 1. Run humanizer in embedded mode over the paragraphs you wrote or changed, and put its final text in their place. Run it over a whole file only when the user asks for a full pass. A file-mode pass rewrites every paragraph, so the diff grows far past the change and reaches text the user already approved.
 1. Run `uv run mdformat <file>`, and the pinned mkdocs build when the file is published on the site.
 
-Never pass protected text to the skill. The README tagline (en dash included), the two approved intro paragraphs, `## Why the name`, and the "the part I am proudest of" opening stay exactly as written.
+Never pass protected text to the skill. The README tagline, the two approved intro paragraphs, `## Why the name`, and the "the part I am proudest of" opening stay exactly as written.
 
 Without a writing sample, humanizer makes technical text neutral and plain, which flattens the README. For the README, give it the two approved intro paragraphs as the sample. For a knowledge-sharing article, give it the opening paragraphs of [reproducibility.md](knowledge_sharing/reproducibility.md). Other files need no sample.
 
@@ -252,7 +252,7 @@ The voice is an engineer showing their work, slightly formal. No first person: n
 The file starts with exactly this shape, and `pages/hooks.py` depends on it:
 
 1. `# Dawnshard` on the first line.
-1. A bold one-line tagline (`**A top-down–designed ML infrastructure library.**`).
+1. A bold one-line tagline (`**ML training, built like systems software.**`).
 1. The two intro paragraphs: "Dawnshard is an ML stack built from first principles…" and "Most ML code grows bottom-up…". **These are user-approved and stay verbatim.** Don't paraphrase, tighten, or "fix" them.
 1. The long-term goal paragraph (Constitutional AI and RLHF).
 1. `## Why the name`, the Cosmere story, as written. It stays here, directly after the intro, and it stays verbatim.

@@ -1,0 +1,18 @@
+#!/bin/sh
+# PID 1 of every Dawnshard microVM. The host packs one command into /work/.cmd (see
+# FirecrackerSandbox in app/src/training/env/sandbox.py). This runs it as the sandbox
+# user, prints one result line on the serial console, and reboots, which ends the
+# firecracker process (boot args carry reboot=k).
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs -o size=64m tmpfs /tmp
+mount /dev/vdb /work
+cd /work
+. ./.cmd
+# The sandbox user cannot write the console, so it cannot print a forged result line.
+timeout --signal=TERM --kill-after="${GRACE_S}s" "${TIMEOUT_S}s" \
+    setpriv --reuid=sandbox --regid=sandbox --clear-groups --no-new-privs "$@" \
+    >/tmp/stdout 2>/tmp/stderr
+code=$?
+echo "@@dawnshard-result $code $(head -c "$CAP" /tmp/stdout | base64 -w0) $(head -c "$CAP" /tmp/stderr | base64 -w0) @@"
+echo b > /proc/sysrq-trigger

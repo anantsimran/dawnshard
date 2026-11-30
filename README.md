@@ -318,9 +318,10 @@ accident.
 | `transformer/` | attention, the encoder and decoder blocks, the decoder KV cache, masks, probes, axis names |
 | `dal/` | `@cached`, the `Dao` protocol, and its SQLite file |
 | `preprocess/` | the `Tokenizer` interface and `get_tokenizer`, the BPE tokenizer in `bpe/`, and the protected token ids |
-| `dataload/` | the AG News and Multi30k pipelines |
+| `dataload/` | the AG News and Multi30k pipelines, and the MBPP problems the coding benchmark draws from |
 | `model/` | the `nn.Module`s: the MNIST classifiers, AG News classifier, Multi30k predictor, and Multi30k translator |
-| `run/` | one entry point per transformer model: its `TrainConfig` subclass, and the builders that turn a YAML from `app/src/config/` into loaders, a `TrainState`, and an `EpochSpec` |
+| `env/` | the coding environment: a Gymnasium `CodeEnv` with `run_python` and `submit` tools, sandboxes on four runtimes with a warm pool, the verifier, the infra-failure classifier, and the probe suite |
+| `run/` | one entry point per transformer model: its `TrainConfig` subclass, and the builders that turn a YAML from `app/src/config/` into loaders, a `TrainState`, and an `EpochSpec`; and the coding-agent benchmark that drives `env/` |
 | `ablations/` | config studies, each a pinned YAML with per-arm overrides, built with `run/`'s builders, with their results and reports |
 | `viz/` | every plot |
 | `utils/` | the git commit, `log_elapsed` step timing, an indexed max-heap, `expect` for Optionals |
@@ -543,6 +544,7 @@ ______________________________________________________________________
 | Models | three MNIST classifiers, an AG News transformer classifier, a Multi30k masked-token predictor, and a Multi30k encoder-decoder translator that decodes greedily with or without a KV cache | [model/](app/src/training/model/) |
 | Configs | one YAML per transformer model holding its architecture, epochs and seeds, optimizer, schedule, batch size, and data settings; an entry point per model reads it | [app/src/config/](app/src/config/), [run/](app/src/training/run/) |
 | Ablations | the Multi30k predictor's config sweep, follow-ups, and component and LR-schedule ablation, and the Multi30k translator's component, depth, LR-schedule, and source-language ablation and its scale study, each a grid search ranked by best val loss | [ablations/](app/src/training/ablations/) |
+| Agent environment | an LLM solves coding tasks with `run_python` and `submit`, running each attempt in a sandbox (subprocess, runc, gVisor, or a Firecracker microVM); the reward comes from a verifier outside the model's reach, infra failures are retried instead of scored, and any saved episode can be replayed | [env/](app/src/training/env/), [mbpp_agent/](app/src/training/run/mbpp_agent/) |
 | Visualization | a run's metrics, two runs side by side, a model's autograd graph, what each attention head does by epoch, BPE sequence length against merges | [viz/](app/src/training/viz/) |
 | Notebooks | a starter notebook, the Multi30k tokenizer experiments, BPE length stats (mean, min, max, percentiles) for each Multi30k EN split, and a checkpoint-and-reload walkthrough | [notebooks/](app/src/notebooks/) |
 | Tests | a pytest suite; `attention` is checked against `torch.nn.functional.scaled_dot_product_attention` | [tests/](app/tests/) |
@@ -979,6 +981,19 @@ uv run python app/src/training/ablations/multi30k_translator_ablation.py scale
 # Retrain the scale study's best arm to its best epoch, checkpointed under app/history/checkpoints/<run-uuid>/
 uv run python app/src/training/ablations/multi30k_translator_ablation.py best
 
+# Fix the coding benchmark's 200 MBPP tasks and their test hashes (committed)
+uv run python app/src/training/run/mbpp_agent/main.py tasks
+
+# Run an agent on them under a sandbox runtime: subprocess, runc, runsc (gVisor), or firecracker.
+# Needs an OpenAI-compatible server (vLLM) at --base-url; writes app/history/t2-environments/<run-id>/
+uv run python app/src/training/run/mbpp_agent/main.py bench --runtime runc --concurrency 16 --pool-size 16
+
+# Re-execute 20 saved episodes without the model and fail if a reward changed
+uv run python app/src/training/run/mbpp_agent/main.py replay <run-id> --runtime runc
+
+# Print what a runtime contains: network, host files, /proc, fork and memory bombs, test tampering
+uv run python app/src/training/run/mbpp_agent/main.py probe --runtime runsc
+
 # Plot one run's per-epoch metrics
 uv run python app/src/training/viz/plot_metrics.py app/history/<run-id>.json
 
@@ -1257,6 +1272,7 @@ dawnshard/
 │   │       │   ├── datasets.py       # InMemoryDataset: an in-memory split of prebuilt items
 │   │       │   ├── ag_news.py        # AG News: sample, encode, one DataLoader per split
 │   │       │   ├── multi30k.py       # Multi30k: translation pairs and English masked-LM batches
+│   │       │   ├── mbpp.py           # MBPP: problems as a prompt and the tests that grade it
 │   │       │   └── constants.py      # DATASETS_CACHE_DIR, CACHE_PATH, TOKENIZERS_PATH
 │   │       ├── model/                # MNIST, AG News, and Multi30k nn.Modules
 │   │       │   ├── mnist.py                # three digit classifiers and their single run
@@ -1266,10 +1282,22 @@ dawnshard/
 │   │       ├── run/                  # entry points: train one model from its YAML
 │   │       │   ├── ag_news_classifier.py   # AGNewsClassifierTrainConfig and main
 │   │       │   ├── multi30ken_predictor.py # its TrainConfig, loaders, TrainState, EpochSpec, main
-│   │       │   └── multi30k_translator/    # the translator's entry point and the builders it shares
-│   │       │       ├── main.py             # train, infer, greedy decoding with or without a KV cache
-│   │       │       ├── setup.py            # its TrainConfig, loaders, TrainState, EpochSpec, load_transformer
-│   │       │       └── time_decoding.py    # times cached against uncached decoding for the KV report
+│   │       │   ├── multi30k_translator/    # the translator's entry point and the builders it shares
+│   │       │   │   ├── main.py             # train, infer, greedy decoding with or without a KV cache
+│   │       │   │   ├── setup.py            # its TrainConfig, loaders, TrainState, EpochSpec, load_transformer
+│   │       │   │   └── time_decoding.py    # times cached against uncached decoding for the KV report
+│   │       │   └── mbpp_agent/             # the coding-agent benchmark over env/
+│   │       │       ├── main.py             # tasks, bench, replay, probe
+│   │       │       └── agent.py            # the agent loop against an OpenAI-compatible server
+│   │       ├── env/                  # environments for LLM agents that run untrusted code
+│   │       │   ├── environment.py    # CodeEnv (Gymnasium), EpisodeState, replay_episode, run_with_retry
+│   │       │   ├── tools.py          # run_python and submit schemas; malformed calls become errors
+│   │       │   ├── sandbox.py        # Sandbox: subprocess, Docker (runc, runsc), Firecracker; SandboxPool
+│   │       │   ├── verify.py         # fresh-sandbox verifier: hash-checked tests, nonce after the asserts
+│   │       │   ├── failures.py       # InfraError, classify_infra, inject_fault
+│   │       │   ├── probes.py         # escape and tampering probes
+│   │       │   ├── constants.py      # limits every runtime shares
+│   │       │   └── Dockerfile        # the sandbox image, also the microVM rootfs
 │   │       ├── ablations/            # config studies: a pinned YAML plus overrides per arm
 │   │       │   ├── setup.py          # grid_search, seed repeats
 │   │       │   ├── multi30ken_predictor_ablation.py # sweep, follow-ups, ablation
@@ -1283,12 +1311,14 @@ dawnshard/
 │   ├── tests/                    # pytest suite; test_layout.py checks imports between packages
 │   ├── history/                  # per-run history JSON; traces/ and attention_probes/ (gitignored)
 │   └── datasets/                 # dataset downloads and cache.sqlite (gitignored)
+├── experiments/t2-environments/  # the coding benchmark's fixed tasks.json and RESULTS.md
 ├── knowledge_sharing/            # standalone engineering articles and SVG diagrams
 │   └── tutorials/                # theory and revision, one file per topic: pytorch.md, training.md, transformer.md, math.md, vision.md; index.md
 ├── pages/                        # MkDocs hooks and theme overrides for the website
 ├── scripts/
 │   ├── check_named_args.py       # keyword-argument linter
-│   └── check_docstrings.py       # docstring-presence linter
+│   ├── check_docstrings.py       # docstring-presence linter
+│   └── firecracker/              # build_rootfs.sh and the microVM's init
 ├── .claude/hooks/                # pre-PR gate: named args, tests, README touched when source changed
 ├── .githooks/pre-commit          # runs the docstring check (make install-hooks)
 ├── .github/workflows/pages.yml   # builds and deploys the website on push to main

@@ -14,6 +14,7 @@ ALLOWED_IMPORTS: dict[str, set[str]] = {
     "utils": set(),  # noqa: NAR001
     "dal": set(),  # noqa: NAR001
     "dataclass": set(),  # noqa: NAR001
+    "env": {"constants", "utils"},
     "preprocess": {"dal", "utils"},
     "train": {"constants", "dataclass", "utils"},
     "metrics": {"constants", "dataclass", "train"},
@@ -34,12 +35,14 @@ ALLOWED_IMPORTS: dict[str, set[str]] = {
         "dal",
         "dataclass",
         "dataload",
+        "env",
         "metrics",
         "model",
         "preprocess",
         "setup",
         "train",
         "transformer",
+        "utils",
         "viz",
     },
     "ablations": {

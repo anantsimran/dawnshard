@@ -15,6 +15,10 @@ dependencies = [
     "regex",
     "pyyaml",
     "cyclopts>=5.5.1",
+    "openai>=3.60.0",
+    "datasets>=5.2.0",
+    "docker>=7.2.0",
+    "gymnasium>=1.4.0",
 ]
 
 [dependency-groups]

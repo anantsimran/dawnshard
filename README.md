@@ -1,6 +1,6 @@
 # Dawnshard
 
-**A top-down–designed ML infrastructure library.**
+**ML training, built like systems software.**
 
 Dawnshard is ML training repository built with software engineering principles.
 

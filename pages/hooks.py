@@ -120,7 +120,7 @@ EXTRA_ASSETS = [
     "app/src/training/ablations/multi30k_translator/2026-10-15/assets/val_accuracy.png",
 ]
 
-README_HERO_PREFIX = "# Dawnshard\n\n**A top-down–designed ML infrastructure library.**\n\n"
+README_HERO_PREFIX = "# Dawnshard\n\n**ML training, built like systems software.**\n\n"
 
 # Inline markdown link targets that are relative paths: ](path) or ](path#anchor).
 RELATIVE_LINK = re.compile(pattern=r"\]\((?![a-z]+:|#)([^)\s#]+)(#[^)\s]*)?\)")

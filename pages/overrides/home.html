@@ -9,21 +9,19 @@
   <section class="ds-hero" id="overview" tabindex="-1" aria-labelledby="ds-hero-title">
     <div class="md-grid ds-hero__inner">
       <div class="ds-hero__copy">
-        <p class="ds-eyebrow">PyTorch training infrastructure</p>
+        <p class="ds-eyebrow">Software engineering for PyTorch</p>
         <h1 class="ds-hero__title" id="ds-hero-title">Dawnshard</h1>
         <p class="ds-hero__lead">A top-down–designed ML infrastructure library.</p>
         <p class="ds-hero__description">
-          State, policy, and mechanism are three separate objects.
-          <code>TrainState</code> holds the model and optimizer,
-          <code>EpochSpec</code> decides how batches are scored and observed,
-          <code>FitConfig</code> sets the epochs, seeds, and early stopping, and
-          <code>fit</code> runs the epochs. A CNN and a transformer go through the
-          same <code>fit</code>, and the loop's package imports neither.
+          Bring software engineering discipline to machine learning: separation
+          of concerns, explicit state, and a package layout enforced by tests.
+          Models, data pipelines, and training policy meet at a small, shared
+          PyTorch loop. Typed configuration assembles each experiment;
+          checkpoints, probes, and run history make its behavior inspectable.
         </p>
         <div class="ds-hero__actions">
-          <a class="ds-btn ds-btn--primary" href="#separate-state-policy-and-mechanism">
+          <a class="ds-btn ds-btn--primary" href="#training-architecture">
             Explore the architecture
-            {% include ".icons/material/arrow-right.svg" %}
           </a>
           <a class="ds-btn ds-btn--secondary" href="{{ config.repo_url }}">
             {% include ".icons/fontawesome/brands/github.svg" %}
@@ -48,6 +46,7 @@ epoch_spec = EpochSpec(
     calculate_metrics=calculate_metrics,
     accumulate_metrics=accumulate_metrics,
     reduce_metrics=reduce_metrics,
+    train_probe=partial(log_grad_norm, every_n=100),
 )
 history = fit(
     state=train_state,
@@ -56,7 +55,6 @@ history = fit(
     val_loader=val_loader,
     fit_config=FitConfig(
         num_epochs=15,
-        val_epoch_list=[5, 10, 15],
         train_seed=random.getrandbits(32),
         val_seed=VAL_SEED,
         test_seed=TEST_SEED,
@@ -64,7 +62,6 @@ history = fit(
 )</code></pre>
         <a class="ds-run__source" href="#a-training-run-in-one-screen">
           Read the training API
-          {% include ".icons/material/arrow-right.svg" %}
         </a>
       </div>
     </div>
@@ -72,70 +69,92 @@ history = fit(
 
   <section class="ds-section" id="design" aria-labelledby="ds-design-title">
     <div class="md-grid ds-section__inner">
-      <p class="ds-eyebrow ds-eyebrow--accent">Design choices</p>
-      <h2 class="ds-section__title" id="ds-design-title">Separate responsibilities in the code</h2>
+      <p class="ds-eyebrow ds-eyebrow--accent">The architecture</p>
+      <h2 class="ds-section__title" id="ds-design-title">Every concern has a defined home</h2>
       <p class="ds-section__lead">
-        The loop receives its state, scoring, and data as arguments. Package tests
-        keep the dependency boundaries in place.
+        CNNs, transformer classifiers, masked-token predictors, and translators
+        share the same training functions. The boundaries are visible in the API
+        and checked in the package layout.
       </p>
       <div class="ds-grid">
         <article class="ds-card">
-          <span class="ds-card__index">01 / Architecture</span>
+          <span class="ds-card__index">Separation of concerns</span>
           <h3>Separate state, policy, and mechanism</h3>
           <p>
-            Replace a model through <code>TrainState</code> or change metrics through
-            <code>EpochSpec</code>. <code>fit</code> reads both, plus a
-            <code>FitConfig</code> for epochs and seeds, without importing a model
-            or dataset.
+            <code>TrainState</code> holds the model, optimizer, loss, and optional
+            scheduler.
+            <code>EpochSpec</code> defines scoring and probes;
+            <code>FitConfig</code> defines epochs, seeds, and stopping.
+            <code>fit</code> runs the epochs over those explicit inputs.
           </p>
-          <a class="ds-card__link" href="#separate-state-policy-and-mechanism">
-            Trace the separation {% include ".icons/material/arrow-right.svg" %}
+          <a class="ds-card__link" href="#separation-of-policy-and-mechanism">
+            Trace the separation
           </a>
         </article>
         <article class="ds-card">
-          <span class="ds-card__index">02 / Comparison</span>
-          <h3>Give no class two jobs</h3>
+          <span class="ds-card__index">Composition</span>
+          <h3>From YAML to a training run</h3>
           <p>
-            Keras, Lightning, and Hugging Face each let one class hold several
-            concerns. Here a new loss, metric, or probe is an argument, and every
-            model stays a plain <code>nn.Module</code>.
+            Entry-point builders turn a typed <code>TrainConfig</code> into data
+            loaders, state, and policy. Models stay plain <code>nn.Module</code>s.
+            Ablation studies reuse those builders and call the same
+            <code>fit</code> for each configuration.
           </p>
-          <a class="ds-card__link" href="#how-it-compares">
-            Compare the trainers {% include ".icons/material/arrow-right.svg" %}
+          <a class="ds-card__link" href="#training-architecture">
+            Follow a training run
           </a>
         </article>
         <article class="ds-card">
-          <span class="ds-card__index">03 / Extension</span>
-          <h3>Give each concern one home</h3>
+          <span class="ds-card__index">Extension</span>
+          <h3>Extend through values and functions</h3>
           <p>
-            Metrics score outputs, probes inspect a batch, and checkpointing stays
-            a named function. A new concern has a clear place to enter.
+            Metrics score outputs; probes inspect the model and current batch.
+            Pass either through <code>EpochSpec</code>. For execution changes,
+            <code>profiled_fit</code> runs selected epochs under the PyTorch
+            profiler while reusing the same step functions.
           </p>
-          <a class="ds-card__link" href="#exactly-one-place-for-everything">
-            Find the extension points {% include ".icons/material/arrow-right.svg" %}
+          <a class="ds-card__link" href="#policy-epochspec">
+            Find the extension points
           </a>
         </article>
         <article class="ds-card">
-          <span class="ds-card__index">04 / Boundaries</span>
-          <h3>Make dependencies directional</h3>
+          <span class="ds-card__index">Enforced boundaries</span>
+          <h3>Make the architecture testable</h3>
           <p>
-            Each package owns one concern. A test rejects forbidden imports and
-            cycles; source checks enforce named arguments and docstrings.
+            The training loop and transformer layers live in independent
+            packages. Import tests reject forbidden dependencies and cycles.
+            Source checks enforce named arguments and docstrings, while
+            annotated tensor shapes are checked at runtime.
           </p>
           <a class="ds-card__link" href="#the-repo-keeps-itself-clean">
-            Inspect the checks {% include ".icons/material/arrow-right.svg" %}
+            Inspect the checks
           </a>
         </article>
         <article class="ds-card">
-          <span class="ds-card__index">05 / Observability</span>
-          <h3>Leave evidence behind</h3>
+          <span class="ds-card__index">Inference</span>
+          <h3>Keep state ownership explicit</h3>
           <p>
-            Epoch records and run history retain metrics, seeds, the Git revision,
-            machine context, and the run's whole config. <code>log_elapsed</code> times setup phases in the
-            terminal; local plots and probes help explain the numbers.
+            Translation restores a checkpoint and runs its own decode loop.
+            That loop allocates and passes the decoder's KV cache; attention
+            layers write into it without retaining cache state on the model.
+            The same ownership principle carries from training into inference.
+          </p>
+          <a class="ds-card__link" href="#inference-architecture">
+            Trace the decode loop
+          </a>
+        </article>
+        <article class="ds-card">
+          <span class="ds-card__index">Observability</span>
+          <h3>Leave evidence for every experiment</h3>
+          <p>
+            Validation passes checkpoint the state. <code>fit</code> returns
+            epoch records with metrics, seeds, timing, and system usage;
+            <code>save_history</code> adds the Git revision and full run config.
+            Local plots compare runs, and probes expose what happens inside
+            the model.
           </p>
           <a class="ds-card__link" href="#debuggability">
-            Examine a run {% include ".icons/material/arrow-right.svg" %}
+            Examine a run
           </a>
         </article>
       </div>
@@ -176,7 +195,7 @@ history = fit(
         </a>
       </div>
       <a class="ds-track-index" href="{{ 'knowledge_sharing/tutorials/' | url }}">
-        Browse the revision guide {% include ".icons/material/arrow-right.svg" %}
+        Browse the revision guide
       </a>
     </div>
   </section>
@@ -204,10 +223,10 @@ history = fit(
             <li><strong>3</strong> seeds per arm</li>
           </ul>
           <a class="ds-card__link" href="{{ 'app/src/training/ablations/reports/multi30k_ablations/' | url }}">
-            Read the ablation report {% include ".icons/material/arrow-right.svg" %}
+            Read the ablation report
           </a>
           <a class="ds-card__link" href="{{ 'app/src/training/ablations/reports/multi30k_ablations/#data-and-reproduction' | url }}">
-            Explore the study records and data {% include ".icons/material/arrow-right.svg" %}
+            Explore the study records and data
           </a>
         </div>
       </div>
@@ -224,10 +243,10 @@ history = fit(
             ratio varies, and what averages hide about longer inputs.
           </p>
           <a class="ds-card__link" href="{{ 'app/src/training/ablations/reports/multi30k_tokenisation/' | url }}">
-            Read the report {% include ".icons/material/arrow-right.svg" %}
+            Read the report
           </a>
           <a class="ds-card__link" href="{{ 'app/src/training/preprocess/' | url }}">
-            Use the BPE tokenizer {% include ".icons/material/arrow-right.svg" %}
+            Use the BPE tokenizer
           </a>
         </div>
       </div>
@@ -244,10 +263,10 @@ history = fit(
             runs 1.45 times faster, and all 200 test translations come out the same.
           </p>
           <a class="ds-card__link" href="{{ 'app/src/training/ablations/reports/kv_cache_timing/' | url }}">
-            Read the report {% include ".icons/material/arrow-right.svg" %}
+            Read the report
           </a>
           <a class="ds-card__link" href="{{ 'app/src/training/transformer/#kv-cache' | url }}">
-            How the layers use the cache {% include ".icons/material/arrow-right.svg" %}
+            How the layers use the cache
           </a>
         </div>
       </div>

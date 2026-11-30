@@ -2,14 +2,18 @@
 
 **A top-down–designed ML infrastructure library.**
 
-Dawnshard is an ML stack built from first principles and engineered like a real
-codebase. Every piece is typed down to tensor shapes, tested, linted,
-containerized, and documented with the reasoning behind it.
+Dawnshard is ML training repository built with software engineering principles.
 
-Most ML code grows bottom-up: a script becomes a notebook becomes a tangle of
-globals. Dawnshard goes the other way. Infra is *designed*, with clean seams between
-configuration, state, and computation, and this README explains why each seam sits
-where it does.
+**The main purpose of this repo is to apply best software practices like separation
+of concerns, enforced layout and top-down architecture to state of the art machine
+learning problems.**
+
+Every line of code is typed down to tensor shapes, tested, linted,
+containerized and documented with the reasoning behind it.
+
+In my years of software engineering, I have only seen ML code grow bottom-up: a
+script becomes a notebook to another train.py in the repo. In this repo, Infra is
+*designed*, with clean seams between configuration, state, and computation.
 
 The long-term goal is to build toward **Constitutional AI and RLHF** on top of
 this foundation. The training loop, observability, and reproducibility primitives
@@ -19,12 +23,183 @@ ______________________________________________________________________
 
 ## Why the name
 
-In Brandon Sanderson's Cosmere, a **Dawnshard** is one of the ancient Commands: a fragment of Adonalsium, the god whose power
-shattered into the Shards that now shape every world. Dawnshards are not
-weapons or artifacts; they are *access*.
+In Brandon Sanderson's Cosmere, a **Dawnshard** is one of the ancient Commands: a
+fragment of Adonalsium, the god whose power shattered into the Shards that now shape
+every world. Dawnshards are not weapons or artifacts; they are *access*.
 
 The library's name is a reminder to build the infrastructure that lets humans reach for
 that kind of power responsibly.
+
+______________________________________________________________________
+
+## Separation of policy and mechanism
+
+These is the principle I can swear on after 8+ years of software engineering.
+
+Operating-systems designers named the split while building the Hydra kernel in 1974:
+**separation of policy and mechanism**. Mechanism is the code that does the work.
+Policy is the set of decisions about how the work is done. Unix took it up as a
+design rule, "separate policy from mechanism" in Raymond's *The Art of Unix
+Programming*.
+
+JAX and Flax add a third piece, **explicit state**: the objects a run changes are
+passed in instead of living inside a trainer. Flax even calls its struct `TrainState`.
+
+A normal machine learning training loop has all three. The state is the model's
+parameters, the optimizer's moments, and the scheduler's position. The policy is how
+a batch is scored, what is observed, and which device it runs on. The mechanism is
+the loop itself: iterate the loader, run the step, accumulate metrics, record the
+epoch. A new loss or optimizer changes state. A new metric or probe changes policy. A
+new way of running epochs, such as profiling a few of them, changes mechanism. **The
+design question is how to design the loop such that each piece has one exact place of
+landing.**
+
+### Mutable state: `TrainState`
+
+[model.py](app/src/training/dataclass/model.py) defines it as a class with four
+fields: `model`, `optimizer`, `criterion`, and an optional `scheduler`. These are the
+caller-owned objects the loop changes, so a new loss or optimizer is a new value in
+one field. `fit` saves their `state_dict`s through
+[`checkpoint`](app/src/training/train/checkpoint.py) after every validation pass, and
+[`load`](app/src/training/train/checkpoint.py) restores them. The checkpoint leaves
+out the criterion; the caller supplies it again.
+
+### Policy: `EpochSpec`
+
+`EpochSpec` holds the `device`, a `Metrics` type, the three
+functions that score a batch and reduce an epoch, and two optional probes. The loop
+reads it and never writes to it, and nothing in it names a model or dataset. A new
+metric or probe is one more value here:
+
+- **A metric is a function of the outputs.** It sees the predicted tensor and the
+  target tensor. Accuracy, precision, and recall are one dataclass and three
+  functions. The step calls the calculation on every batch,
+  and `run_epoch` accumulates and reduces the results.
+
+- **A probe is a function of the training state.** It runs after the step, with the
+  model, input, target, detached prediction, epoch, batch index, and pass seed.
+
+`FitConfig`, in [config.py](app/src/training/dataclass/config.py), is the other half
+of the policy: `num_epochs`, the val and test seeds, and optional `train_seed`,
+`val_epoch_list`, `epoch_start`, `run_uuid`, and `early_stopping`. `fit` and
+`profiled_fit` read those fields and never write to them.
+
+### Mechanism: the functions
+
+Defined in [train_loop.py](app/src/training/train/train_loop.py). Every step has the
+same signature:
+
+```python
+Batch = tuple[Tensor, Tensor]
+StepFn = Callable[["TrainState", "EpochSpec", Batch, int, int, Optional[int]], "Metrics"]
+```
+
+State in, policy in, data in, metrics out. The trailing ints are the epoch, the
+batch's index, and the seed of the pass, passed through for probes: `val_seed` on a
+validation pass, `None` on a training pass.
+
+`train_step` and `eval_step` are the two `StepFn`s. `run_epoch` walks a loader with
+whichever one it is handed, and `fit` runs the epochs, checkpoints after each
+validation pass, and returns the records. **None of them keeps training state of its
+own; they change the objects inside `TrainState` and return metrics or records.**
+
+A new way of running epochs is a new function beside these:
+
+- [`profiled_fit`](app/src/training/train/train_loop.py) runs the epochs you pick
+  under the PyTorch profiler and reuses `train_step` and `eval_step` untouched.
+- [`checkpoint`](app/src/training/train/checkpoint.py) and
+  [`load`](app/src/training/train/checkpoint.py) save and restore a `TrainState`, so
+  a run resumes from any validation pass.
+- [`save_history`](app/src/training/train/checkpoint.py) writes the records that
+  `fit` returns, with the config the run was built from.
+
+______________________________________________________________________
+
+## How it compares
+
+![Five rows, one per framework, across columns for policy, mechanism, and state. Keras is one keras.Model box spanning all three columns. Lightning has a Trainer box for policy and the loop, and a LightningModule box for the step and state. Hugging Face has TrainingArguments for policy and one Trainer box for the loop and state. Flax has a dashed box for the caller's own loop and step, and a TrainState box. Dawnshard has three separate boxes: EpochSpec, the functions fit, run_epoch, and train_step, and TrainState.](knowledge_sharing/assets/trainer-ownership.svg)
+
+*A wide box is one object that holds several concerns. Only the bottom row gives
+each concern its own object.*
+
+### One epoch
+
+```mermaid
+flowchart LR
+  subgraph step["step_fn: train_step or eval_step"]
+    fwd["state.model"] --> loss["state.criterion"]
+    loss --> opt["loss.backward()<br/>optimizer.step()<br/>train_step only"]
+    fwd --> calc["epoch_spec.calculate_metrics"]
+    calc --> probe["train_probe / eval_probe<br/>if set"]
+  end
+  loader["loader"] -->|"batch (input, target)"| fwd
+  calc -->|"Metrics"| acc["epoch_spec.accumulate_metrics"]
+  acc -->|"after the last batch"| reduce["epoch_spec.reduce_metrics"]
+```
+
+______________________________________________________________________
+
+## Training architecture
+
+### The run
+
+```mermaid
+flowchart TD
+  yaml["YAML → TrainConfig"]
+  yaml --> loaders["build_loaders<br/>train_loader, val_loader"]
+  yaml --> state["build_train_state<br/>TrainState"]
+  yaml --> spec["build_epoch_spec<br/>EpochSpec"]
+  yaml --> fitcfg["FitConfig<br/>epochs, seeds, run_uuid"]
+  subgraph fit["fit: once per epoch"]
+    train["run_epoch(step_fn=train_step)"] --> sched["scheduler.step()"]
+    sched --> isval{"validation epoch?"}
+    isval -- yes --> val["run_epoch(step_fn=eval_step)"]
+    val --> ckpt["checkpoint → epoch_N.pt"]
+    ckpt --> record["EpochRecord"]
+    isval -- no --> record
+    record --> stop{"early stop?"}
+    stop -- no --> train
+  end
+  loaders --> fit
+  state --> fit
+  spec --> fit
+  fitcfg --> fit
+  fit --> history["list[EpochRecord]"]
+  history --> save["save_history → history JSON"]
+```
+
+______________________________________________________________________
+
+## Inference architecture
+
+Inference reuses the training pieces and adds a decode loop. It needs no `fit` and no
+loader. `infer` in the translator's
+[main.py](app/src/training/run/multi30k_translator/main.py) restores the best
+checkpoint and translates one sentence greedily, with a key-value cache that the
+decode loop owns.
+
+```mermaid
+flowchart TD
+  cfg["config.yaml"] --> lt["load_transformer"]
+  ckpt["epoch_N.pt"] --> lt
+  toks["tokenizer merges JSON"] --> lt
+  lt -->|"build_train_state + load"| model["model.eval()"]
+  sentence["src_sentence"] --> enc["encode_source<br/>BOS + ids, run once"]
+  model --> enc
+  enc -->|"memory, encoder_mask"| init["init_decoder_cache<br/>one DecoderBlockCache per block"]
+  init --> dec["model.decode<br/>one token, at_pos(pos), decoder_cache"]
+  dec --> pick["argmax of the last logits"]
+  pick --> done{"EOS or tgt_seq_length?"}
+  done -->|"no: feed the token back"| dec
+  done -->|"yes"| text["tgt_tokenizer.decode → text"]
+```
+
+- **The decode loop owns the cache.** `init_decoder_cache` allocates a
+  self-attention and a cross-attention `KVCache` per decoder block for one
+  translation and passes them into every `decode` call. The layers write into it and
+  keep nothing on `self`. Each step feeds one token, which sits at index 0 of the
+  decoder's input, so its position comes from `positional_embedding.at_pos(pos)`.
+  See the [KV cache report](app/src/training/ablations/reports/kv_cache_timing.md).
 
 ______________________________________________________________________
 
@@ -46,6 +221,7 @@ epoch_spec = EpochSpec(
     calculate_metrics=calculate_metrics,
     accumulate_metrics=accumulate_metrics,
     reduce_metrics=reduce_metrics,
+    train_probe=partial(log_grad_norm, every_n=100),
 )
 history = fit(
     state=train_state,
@@ -54,7 +230,6 @@ history = fit(
     val_loader=val_loader,
     fit_config=FitConfig(
         num_epochs=15,
-        val_epoch_list=[5, 10, 15],
         train_seed=random.getrandbits(32),
         val_seed=VAL_SEED,
         test_seed=TEST_SEED,
@@ -62,102 +237,20 @@ history = fit(
 )
 ```
 
-Four objects, three jobs:
-
-- `TrainState` is the state: the model, the optimizer, the loss, and an optional
+- `TrainState` is the mutable state: the model, the optimizer, the loss, and an optional
   scheduler.
+
 - `EpochSpec` and `FitConfig` are the policy. `EpochSpec` says which device, how to
-  score a batch, and what to watch. `FitConfig` says how many epochs, which ones
-  validate, which seeds, and when to stop early.
+  score a batch, and which probes watch the model. Here `log_grad_norm`, defined in
+  [Add a probe](#add-a-probe), logs the gradient norm on every 100th training batch.
+  `FitConfig` says how many epochs, which ones validate (every one, unless
+  `val_epoch_list` says otherwise), which seeds, and when to stop early.
+
 - `fit` is the mechanism, a function over the three. It returns one `EpochRecord` per
   epoch, with the machine's CPU, RAM, and GPU usage, and checkpoints the state after
   every validation pass.
 
-That is the entire API. The rest of this page explains why it is built this way.
-
-______________________________________________________________________
-
-## Separate state, policy, and mechanism
-
-This is the principle the whole repo hangs on, and the part I am proudest of.
-
-Operating-systems people have a name for it: **separation of policy and mechanism**,
-from the Hydra kernel in 1974. Mechanism is the code that does the work. Policy is
-the set of decisions about how. Keep them apart and you can change either without
-touching the other. JAX and Flax add the third piece, **explicit state**: the caller
-passes the model and optimizer in, rather than hiding them in a trainer instance.
-Flax even calls its struct `TrainState`.
-
-Dawnshard applies that split to a PyTorch training loop. State, policy, and mechanism
-are visible at the call site, so changing a dataset or model does not require a new
-loop.
-
-### State: `TrainState`
-
-Defined in [model.py](app/src/training/dataclass/model.py). A dataclass with four
-fields: `model`, `optimizer`, `criterion`, and `scheduler`. It holds the caller-owned
-objects the loop changes: model parameters, optimizer state, and an optional
-scheduler. A checkpoint saves their `state_dict`s through
-[`checkpoint`](app/src/training/train/checkpoint.py) and restores them through
-[`load`](app/src/training/train/checkpoint.py). `fit` writes one after every
-validation pass. The criterion is supplied again by the caller; the checkpoint does
-not save it.
-
-### Policy: `EpochSpec`
-
-Same file. It holds `device`, a `Metrics` type, the three functions that score a
-batch and reduce an epoch, and two optional probes. The loop reads it and never
-writes to it. Supply `Metrics` and the functions in
-[loss_only_metrics.py](app/src/training/metrics/loss_only_metrics.py) to use the same
-loop for a regressor. Set `train_probe` to capture gradient norms. Nothing in
-`EpochSpec` names the model or dataset it will drive.
-
-`FitConfig`, in [config.py](app/src/training/dataclass/config.py), is the other
-half of the policy: `num_epochs`, the val and test seeds, and optional `train_seed`,
-`val_epoch_list`, `epoch_start`, `run_uuid`, and `early_stopping`. `fit` and
-`profiled_fit` read those fields and never write to them. A `val_epoch_list` of
-`None` validates every epoch, and an empty one is rejected when the config is built,
-since a run that never validates would never checkpoint.
-
-The two halves differ in what they hold. `EpochSpec` holds code: a `Metrics` type,
-three functions, two probes, and a device. A YAML file can't carry a function, so
-each entry point builds its `EpochSpec` in Python (see `build_epoch_spec` in
-[multi30k_translator/setup.py](app/src/training/run/multi30k_translator/setup.py)).
-`FitConfig` holds only ints, lists, and strings, so it lives in the YAML, and the
-history file records it under `meta.train_config`. The step functions read `EpochSpec` on every
-batch. `fit` reads `FitConfig` to decide which epochs run, which ones validate, and
-with which seeds.
-
-`FitConfig` is the `fit` section of a `TrainConfig`, the root of a run's YAML file
-under [app/src/config/](app/src/config/). `fit` never sees the other sections:
-`model`, `optimizer`, `scheduler`, `dataloader`, and `data`. The entry point in
-[run/](app/src/training/run/) builds the model, the `TrainState`, and the loaders from
-them with `build_optimizer` and `build_scheduler` in
-[optim.py](app/src/training/train/optim.py). A YAML leaves `train_seed` out, so the
-entry point draws a fresh one for each run, writes it and the `run_uuid` into the
-config, and hands the whole config to `save_history` after `fit` returns, so the
-history file holds every section, `model` and `data` included.
-
-### Mechanism: the functions
-
-Defined in [train_loop.py](app/src/training/train/train_loop.py). Every step has the
-same signature:
-
-```python
-Batch = tuple[Tensor, Tensor]
-StepFn = Callable[["TrainState", "EpochSpec", Batch, int, int, Optional[int]], "Metrics"]
-```
-
-State in, policy in, data in, metrics out. The trailing ints are the epoch, the
-batch's index, and the seed of the pass, passed through for probes: `val_seed` on a
-validation pass, `None` on a training pass.
-
-`train_step` and `eval_step` are the two `StepFn`s. `run_epoch` walks a loader with
-whichever one it is handed, `fit` runs the epochs, checkpoints after each validation
-pass, and returns the records, and
-`profiled_fit` does the same with a profiler on the epochs you pick. None of these
-functions owns persistent training state; they change the objects inside `TrainState`
-and return metrics or epoch records.
+That is the entire API.
 
 ### Training and inference
 
@@ -181,120 +274,6 @@ policy, and a mechanism of its own:
 [`load`](app/src/training/train/checkpoint.py) restores the optimizer and scheduler
 along with the model, so it still expects a full `TrainState`. Everything else
 inference needs sits outside the training loop.
-
-### What that buys you
-
-- **One loop for train and eval.** `run_epoch` takes the step as an argument, so
-  `fit` hands it `train_step` for training and `eval_step` for validation. The same
-  loop body switches the model's mode, accumulates, and reduces for both.
-- **Tests need no `DataLoader`.** `run_epoch` only iterates its loader, so
-  [test_train_loop.py](app/tests/test_train_loop.py) passes it a plain list of
-  `(input, target)` tuples.
-- **The loop has no trainer instance to inspect.** A step's signature names its
-  inputs, and [train_loop.py](app/src/training/train/train_loop.py) shows when the
-  optimizer steps, metrics accumulate, and probes run.
-- **Every piece is replaceable alone.** The MNIST CNN in
-  [mnist.py](app/src/training/model/mnist.py) and the AG News transformer in
-  [ag_news_classifier.py](app/src/training/model/ag_news_classifier.py) call the same
-  `fit`. What changes between them is what goes in: the model, the metrics, a probe,
-  and the data. `profiled_fit` changed the mechanism instead, reusing `train_step` and
-  `eval_step` untouched.
-
-______________________________________________________________________
-
-## How it compares
-
-Every training framework stores the same three things somewhere. The difference is
-which object owns each one, and therefore what you edit when one of them changes.
-
-### Where each framework keeps state, policy, and mechanism
-
-| Framework | State | Policy | Mechanism | To change what a step does |
-|---|---|---|---|---|
-| Keras | the `keras.Model`: `compile` stores the optimizer, loss, and metrics on it | `compile` and `fit` arguments | `Model.fit`, which calls `Model.train_step` | override `train_step` in a `Model` subclass |
-| PyTorch Lightning | the `LightningModule`, an `nn.Module` that also returns its optimizers from `configure_optimizers` | `Trainer` flags | the `Trainer` loop, calling the module's `training_step` | edit `training_step` on the model class |
-| Hugging Face `Trainer` | the `Trainer` instance, which holds the model, optimizer, and scheduler | `TrainingArguments` | the `Trainer` loop | pass `compute_loss_func` for a new loss; subclass `Trainer` for any other change to the loop |
-| Flax | an explicit `TrainState`; `apply_gradients` returns a new one | yours to write | yours to write | write your own step |
-| Dawnshard | `TrainState`, holding caller-owned PyTorch objects | `EpochSpec` | `fit`, `run_epoch`, `train_step`, `eval_step` | pass a different `criterion`, metric function, or probe; any other change is a new step function |
-
-Keras, Lightning, and Hugging Face each make one class the home for at least two of
-the three: the model class holds the step, or the trainer class holds the state and
-the loop. Flax keeps state explicit and leaves the loop to you. Dawnshard keeps
-Flax's explicit state and ships the loop as plain functions, so each concern is its
-own argument at the call site.
-
-### What the split buys over a trainer class
-
-- **A change touches the argument that owns it.** The four entry points in
-  [model/](app/src/training/model/), for a CNN, a transformer classifier, a
-  masked-token predictor, and a translator, all pass the same `nn.CrossEntropyLoss()`. What
-  separates their runs is the `Metrics` family and the probe in `EpochSpec`. None of
-  them subclasses anything from `train/`.
-- **Every extension point is a field you can read.** Hugging Face's
-  `TrainerCallback` defines 16 events, and its callbacks are read-only apart from the
-  `TrainerControl` flags they return. `EpochSpec` holds five callables, three metric
-  functions and two probes, and `grep epoch_spec. train_loop.py` lists every line
-  that calls one.
-- **The model stays a plain `nn.Module`.** Lightning's `Trainer` fits a
-  `LightningModule`, and Keras keeps the optimizer on the model. Every model in
-  [model/](app/src/training/model/) subclasses `nn.Module` and nothing else, so
-  [a model test](app/tests/test_ag_news_classifier.py) calls the classifier's forward
-  pass directly, with no loop around it.
-- **A sweep is a for loop over `fit`.** `grid_search` in
-  [ablations/setup.py](app/src/training/ablations/setup.py) takes three builder
-  functions (loaders, state, and spec) and calls `fit` once per config. The 66
-  comparison runs in the [ablation report](app/src/training/ablations/reports/multi30k_ablations.md) went
-  through it.
-
-The [trainer design article](knowledge_sharing/trainer_design.md) follows one change
-through each framework, traces every consequence to the code, and lists the features
-each framework ships.
-
-______________________________________________________________________
-
-## Exactly one place for everything
-
-The split also gives common training extensions a specific home. The loop can keep
-its execution path small because each extension crosses a named boundary.
-
-### Metrics: a function of the outputs
-
-A metric calculation sees the predicted tensor and the target tensor. Accuracy,
-precision, and recall are one dataclass and three functions in
-[classification_metrics.py](app/src/training/metrics/classification_metrics.py).
-Mean absolute error would be another dataclass and three more. The step calls the
-calculation on each batch; `run_epoch` accumulates and reduces it without knowing
-what the fields mean.
-
-### Probes: a function of the training state
-
-A probe sees the model and current batch after a step, while training gradients are
-still on the parameters: input, target, detached prediction, epoch, batch index,
-and pass seed. It can write to disk or a log and returns nothing. Attention maps,
-gradient norms, activations for a fixed input: same signature, same slot on
-`EpochSpec`. The signature lives in [model.py](app/src/training/dataclass/model.py).
-
-### Everything else: a named function
-
-- Need a trace? [`profiled_fit`](app/src/training/train/train_loop.py) profiles the
-  epochs you select, using the same state, policy, and steps.
-- Need to resume? `fit` calls [`checkpoint`](app/src/training/train/checkpoint.py)
-  after every validation pass, and [`load`](app/src/training/train/checkpoint.py)
-  restores any of those files into a `TrainState`.
-- What happened in a run? [`save_history`](app/src/training/train/checkpoint.py)
-  writes the records that `fit` returns, with the config the run was built from.
-- Who controls randomness? The example entry points seed before model construction,
-  and [`fit`](app/src/training/train/train_loop.py) seeds before training. The caller
-  passes the validation and test seeds; `fit` forwards the validation seed to
-  probes and stamps all three on every record.
-
-### No hidden complexity
-
-Follow one batch through `train_step`, `run_epoch`, and `fit` in
-[train_loop.py](app/src/training/train/train_loop.py). That path shows when a model
-runs, when the optimizer steps, and when an optional probe fires. New models and
-datasets enter through arguments, while new metrics and probes keep their own
-contracts.
 
 ______________________________________________________________________
 

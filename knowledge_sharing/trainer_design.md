@@ -103,20 +103,6 @@ passes it the model, the batch, the detached prediction, the epoch, and the batc
 index. Settings such as a logging interval are bound with `functools.partial`. The
 model class does not change, and neither does any part of the loop.
 
-## The extension points can be listed
-
-`EpochSpec` has five callables, so the places where caller code runs inside the loop
-can be listed by reading one dataclass. `grep epoch_spec. train_loop.py` finds every
-line that calls one. A probe returns `None`, and `fit` returns only epoch records, so a
-probe can observe a run without steering it. That matches the read-only rule the
-Hugging Face documentation sets for its callbacks, with five fields in place of 16
-events.
-
-A change of mechanism gets a new function instead of a new hook.
-[`profiled_fit`](../app/src/training/train/train_loop.py) wraps the epochs you select
-in `torch.profiler.profile` and labels the loader and step phases. It reuses
-`train_step` and `eval_step` unchanged and returns the same records as `fit`, with the
-profiler's timings beside them.
 
 ## The loop runs without its infrastructure
 

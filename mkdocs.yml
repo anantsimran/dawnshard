@@ -1,5 +1,5 @@
 site_name: Dawnshard
-site_description: A PyTorch training stack built around the separation of state, policy, and mechanism.
+site_description: A top-down–designed PyTorch ML infrastructure library with explicit state, separate policy and mechanism, and package boundaries enforced by tests.
 site_url: https://anantsimran.github.io/dawnshard/
 repo_url: https://github.com/anantsimran/dawnshard
 repo_name: anantsimran/dawnshard
